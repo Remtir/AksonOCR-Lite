@@ -39,7 +39,12 @@ class PageOrientation:
         """-> counter-clockwise rotation (0/90/180/270) to apply with `rotate()`.
 
         One pass when the classifier is confident; otherwise score every candidate rotation by its "upright"
-        probability, settle 90/270 first, then 0/180, and leave the page alone when it stays ambiguous."""
+        probability, settle 90/270 first, then 0/180, and leave the page alone when it stays ambiguous.
+        Tiny single-line crops/snippets are skipped (LineOrientation + Recognizer flip handle them)."""
+        h, w = img_bgr.shape[:2]
+        short, long_ = min(h, w), max(h, w)
+        if short < 160 or (short < 220 and long_ / max(short, 1) >= 4.0):
+            return 0
         probe = _downscale(img_bgr, 1280)
         label, conf = self.classify(probe)
         if conf >= single_pass_min:

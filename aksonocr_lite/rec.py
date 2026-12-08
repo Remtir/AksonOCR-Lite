@@ -43,16 +43,20 @@ class Recognizer:
     def __call__(self, crops: list[np.ndarray]) -> list[tuple[str, float]]:
         """BGR crops -> [(text, confidence)]. With flip=True each crop is also read rotated 180 degrees and the
         reading with the higher per-character log-confidence wins (catches upside-down lines on photos)."""
+        return [(t, c) for t, c, _ in self.recognize_with_flip(crops)]
+
+    def recognize_with_flip(self, crops: list[np.ndarray]) -> list[tuple[str, float, bool]]:
+        """BGR crops -> [(text, confidence, flipped_180)]."""
         if not crops:
             return []
         if not self.flip:
-            return self._run(crops)
+            return [(t, c, False) for t, c in self._run(crops)]
         res = self._run(list(crops) + [cv2.rotate(c, cv2.ROTATE_180) for c in crops])
         n, out = len(crops), []
         norm = lambda t, s: math.log(max(s, 1e-12)) / max(1, len(t))
         for a, b in zip(res[:n], res[n:]):
-            use_b = b[0] and (not a[0] or norm(*b) > norm(*a) + self.flip_margin)
-            out.append(b if use_b else a)
+            use_b = bool(b[0] and (not a[0] or norm(*b) > norm(*a) + self.flip_margin))
+            out.append((b[0], b[1], True) if use_b else (a[0], a[1], False))
         return out
 
     def _run(self, crops):
