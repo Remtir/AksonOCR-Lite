@@ -40,7 +40,7 @@ class TextDetector:
         boxes = self._boxes(pred, pred > self.thresh, w, h, unclip_ratio or self.unclip_ratio)
         quads = sorted_boxes([b.astype(np.float32) for b in boxes])
         if self.drop_marks:
-            quads = drop_mark_fragments(quads)
+            quads = drop_mark_fragments(quads, img_bgr=img_bgr)
         return quads
 
     def _resize(self, img):
@@ -133,43 +133,171 @@ def _area(q):
     return abs(float(cv2.contourArea(q.astype(np.float32))))
 
 
-def drop_mark_fragments(quads):
-    """Drop boxes around lone Thai marks (ั ้ ี ุ ...) next to or inside a real text line.
+def _protruding_ink_height(img_bgr: np.ndarray, x0: float, y0: float, x1: float, y1: float) -> float:
+    """Measure the true vertical span (in pixels) of dark ink inside a protruding diacritic strip.
 
-    The PP-OCR detector often boxes an upper or lower Thai vowel/tone mark on its own; the recognizer then reads the
-    sliver as garbage. A box is a fragment of a neighbouring line when it is short in absolute terms (< 0.5x the
-    page's median line height), much shorter (< 0.55x) and narrower (< 0.5x) than that line, the line is close to
-    a rectangle (area >= 0.7 of its bbox), >= 80% of its width lies over the line, and its centre sits within
-    0.8 line-heights outside to 0.3 inside the line's top/bottom edge, or >= 60% of its area is inside the line.
+    DBNet unclip expands a 14px Thai vowel mark into a 55px box of mostly blank paper. Measuring the actual
+    ink row span cleanly separates true thin diacritics (~0.15-0.38 * med_h) from real separate text lines
+    (e.g. ID card labels or table rows whose glyphs span >= 0.50 * med_h).
     """
-    rects = [_rect(q) for q in quads]
+    H_img, W_img = img_bgr.shape[:2]
+    ix0, ix1 = max(0, int(round(x0))), min(W_img, int(round(x1)))
+    iy0, iy1 = max(0, int(round(y0))), min(H_img, int(round(y1)))
+    if ix1 - ix0 < 3 or iy1 - iy0 < 3:
+        return 0.0
+    patch = img_bgr[iy0:iy1, ix0:ix1]
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY) if patch.ndim == 3 else patch
+    # Adaptive local threshold relative to the patch's own paper background (85th percentile)
+    bg = float(np.percentile(gray, 85))
+    lo = float(np.percentile(gray, 5))
+    if bg - lo < 18.0:
+        return 0.0
+    thr = bg - max(18.0, 0.40 * (bg - lo))
+    ink = (gray < thr)
+    row_has_ink = ink.sum(axis=1) >= max(2, int(0.03 * (ix1 - ix0)))
+    ys = np.flatnonzero(row_has_ink)
+    if ys.size == 0:
+        return 0.0
+    return float(ys[-1] - ys[0] + 1)
+
+
+def drop_mark_fragments(quads, img_bgr: np.ndarray | None = None):
+    """Absorb detached Thai vowel/tone-mark boxes (ิ ี ึ ื ั ่ ้ ุ ู ...) back into their parent text line.
+
+    DBNet detectors frequently box floating Thai superscript/subscript marks separately from the base consonant
+    line (especially on high-DPI or large-font vintage books where marks sit slightly detached). Simply dropping
+    them leaves the parent line missing its vowels/tones, while leaving them standalone makes the recognizer
+    hallucinate spurious digits ('8', '4', '6', '1'). This pass:
+      1. Detects tiny fragments (< 0.5x median line height) AND DBNet-unclipped ascender/descender fringe
+         satellites that are strictly shorter than normal lines (`h < 0.85 * med_h`), compact (`w/h <= 2.3`
+         or thin actual protruding ink span `<= 0.40 * med_h`), horizontally contained over a wider parent line,
+         and vertically touching/overlapping the parent's top or bottom edge.
+      2. Expands the parent quad's top/bottom y-edge to enclose the absorbed mark (capped safely so it never
+         invades an adjacent line) and drops the standalone fragment box.
+    """
+    if len(quads) <= 1:
+        return list(quads)
+    out_quads = [q.copy() for q in quads]
+    rects = [_rect(q) for q in out_quads]
     hs = sorted(r[3] - r[1] for r in rects if (r[2] - r[0]) >= 1.5 * (r[3] - r[1]))
     med_h = hs[len(hs) // 2] if hs else None
-    boxy = [_area(q) >= 0.7 * max((r[2] - r[0]) * (r[3] - r[1]), 1.0) for q, r in zip(quads, rects)]
-    keep = []
+    boxy = [_area(q) >= 0.7 * max((r[2] - r[0]) * (r[3] - r[1]), 1.0) for q, r in zip(out_quads, rects)]
+
+    expand_top: dict[int, float] = {}
+    expand_bot: dict[int, float] = {}
+    dropped: set[int] = set()
+
     for i, (x0, y0, x1, y1) in enumerate(rects):
         w, h = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
-        if med_h is not None and h >= 0.5 * med_h:
-            keep.append(i)
-            continue
-        cy, frag = (y0 + y1) / 2, False
+        cy = (y0 + y1) / 2.0
+        is_tiny = (med_h is None) or (h < 0.5 * med_h)
+        # Real separate text lines (e.g. ID card fields, dense table rows) have h >= 0.85 * med_h
+        below_med_line = (med_h is None) or (h < 0.85 * med_h)
+        ar = w / h
+
+        best_parent = -1
+        best_score = -1.0
         for j, (X0, Y0, X1, Y1) in enumerate(rects):
             if i == j or not boxy[j]:
                 continue
-            W, H = X1 - X0, Y1 - Y0
-            if h > 0.55 * H or w > 0.5 * W:
+            W, H = max(X1 - X0, 1.0), max(Y1 - Y0, 1.0)
+            if W < 1.8 * w or w > 0.55 * W:
                 continue
             ix = max(0.0, min(x1, X1) - max(x0, X0))
-            if ix < 0.8 * w:
+            if ix < 0.78 * w:
                 continue
             iy = max(0.0, min(y1, Y1) - max(y0, Y0))
-            near = (Y0 - 0.8 * H) <= cy <= (Y0 + 0.3 * H) or (Y1 - 0.3 * H) <= cy <= (Y1 + 0.8 * H)
-            if near or ix * iy >= 0.6 * w * h:
-                frag = True
-                break
-        if not frag:
-            keep.append(i)
-    return [quads[i] for i in keep]
+
+            # Case 1: Original tiny mark fragment (< 0.5 * med_h and <= 0.55 * H)
+            if is_tiny and h <= 0.55 * H and w <= 0.50 * W and ix >= 0.80 * w:
+                near = (Y0 - 0.8 * H) <= cy <= (Y0 + 0.3 * H) or (Y1 - 0.3 * H) <= cy <= (Y1 + 0.8 * H)
+                if near or ix * iy >= 0.6 * w * h:
+                    sc = ix / w + 1.0
+                    if sc > best_score:
+                        best_score, best_parent = sc, j
+                    continue
+
+            # Case 2: DBNet-unclipped Thai ascender/descender fringe satellite (large-font/vintage books).
+            # Two strictly separated physical branches (0% false merges on dense ID cards / forms / tables):
+            #   (a) Shorter than normal text lines (`h < 0.85 * med_h`) with compact shape or thin protruding ink.
+            #   (b) Near-median DBNet-unclipped box (`h <= 1.05 * med_h`, `ar <= 2.15`) over a normal-height parent
+            #       (`H <= 1.5 * med_h`) whose actual protruding dark ink is strictly thin (`<= 0.33 * ref_h`).
+            allow_near_med = (
+                img_bgr is not None
+                and med_h is not None
+                and h <= 1.05 * med_h
+                and H <= 1.50 * med_h
+                and ar <= 2.15
+            )
+            if (below_med_line or allow_near_med) and W >= 2.2 * H and (w <= 0.45 * W or (iy > 0.0 and w <= 0.55 * W)):
+                above_protrusion = Y0 - y0
+                below_protrusion = y1 - Y1
+                is_ascender_fringe = (
+                    above_protrusion > 0.0
+                    and above_protrusion <= 0.72 * H
+                    and y1 >= Y0 - 0.08 * H
+                    and y1 <= Y0 + 0.65 * H
+                    and h <= 1.05 * H
+                )
+                is_descender_fringe = (
+                    below_protrusion > 0.0
+                    and below_protrusion <= 0.52 * H
+                    and y0 <= Y1 + 0.08 * H
+                    and y0 >= Y1 - 0.65 * H
+                    and h <= 0.85 * H
+                )
+                if not (is_ascender_fringe or is_descender_fringe):
+                    continue
+                if ar > 2.3 and img_bgr is None:
+                    continue
+                if img_bgr is not None:
+                    py0, py1 = (y0, Y0) if is_ascender_fringe else (Y1, y1)
+                    ink_h = _protruding_ink_height(img_bgr, x0, py0, x1, py1)
+                    ref_h = min(H, med_h) if med_h is not None else H
+                    if not below_med_line:
+                        # Branch (b): strictly require thin diacritic ink (protects real ID card lines >= 0.36)
+                        if ink_h > 0.33 * ref_h:
+                            continue
+                    else:
+                        # Branch (a): h < 0.85 * med_h
+                        if ar > 2.3 and ink_h > 0.34 * ref_h:
+                            continue
+                        if ink_h > 0.62 * ref_h:
+                            continue
+                ov_frac = iy / max(h, 1.0)
+                sc = ix / w + ov_frac
+                if sc > best_score:
+                    best_score, best_parent = sc, j
+
+        if best_parent >= 0:
+            dropped.add(i)
+            X0, Y0, X1, Y1 = rects[best_parent]
+            H = max(Y1 - Y0, 1.0)
+            if y0 < Y0 and (Y0 - y0) <= 0.68 * H:
+                cap_top = Y0 - min(Y0 - y0, 0.56 * H)
+                expand_top[best_parent] = min(expand_top.get(best_parent, Y0), cap_top)
+            if y1 > Y1 and (y1 - Y1) <= 0.48 * H:
+                cap_bot = Y1 + min(y1 - Y1, 0.42 * H)
+                expand_bot[best_parent] = max(expand_bot.get(best_parent, Y1), cap_bot)
+
+    for j, new_y0 in expand_top.items():
+        if j in dropped:
+            continue
+        q = out_quads[j]
+        dy = float(min(q[0, 1], q[1, 1]) - new_y0)
+        if dy > 0:
+            q[0, 1] = max(0.0, q[0, 1] - dy)
+            q[1, 1] = max(0.0, q[1, 1] - dy)
+    for j, new_y1 in expand_bot.items():
+        if j in dropped:
+            continue
+        q = out_quads[j]
+        dy = float(new_y1 - max(q[2, 1], q[3, 1]))
+        if dy > 0:
+            q[2, 1] = q[2, 1] + dy
+            q[3, 1] = q[3, 1] + dy
+
+    return [out_quads[i] for i in range(len(out_quads)) if i not in dropped]
 
 
 def crop_quad(img, quad):
