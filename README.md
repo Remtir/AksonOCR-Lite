@@ -71,10 +71,11 @@ Default settings, no dewarp. See the [changelog](CHANGELOG.md).
 
 ## Benchmarks
 
-<sub>The charts and figures in this section, and in the full benchmark, were measured with version 1.0.</sub>
+<sub>Everything marked 1.0, the charts here and the full benchmark were measured with version 1.0; `--dewarp`,
+SEA-DocBench and speed have not been re-measured with 1.1 yet.</sub>
 
-**MDPBench-th 85.6** with `--dewarp` (79.5 default) · **ThaiOCRBench DP 0.640** · **SEA-DocBench-th text NED 0.058**
-· **1.5 s per page on CPU only**.
+**MDPBench-th 81.5** default (1.1), **85.6** with `--dewarp` (1.0) · **ThaiOCRBench DP 0.640** (1.1)
+· **SEA-DocBench-th text NED 0.058** (1.0) · **1.5 s per page on CPU only** (1.0).
 
 <p align="center">
   <img src="assets/charts/accuracy_light.png" alt="Accuracy of AksonOCR-Lite vs 12 other Thai OCR systems: average of MDPBench-th, ThaiOCRBench Document parsing and SEA-DocBench-th" width="100%">
@@ -193,9 +194,10 @@ Details worth knowing:
 
 ## Limitations
 
-- **Photographed pages are harder than digital ones.** On MDPBench-th the default pipeline scores 89.5 on digital
-  pages but 76.2 on photos (curl, shadow, glare, perspective). `--dewarp` brings photos to 84.3 at about twice the
-  weights and extra time per page; very dark, folded or blurred photos still lose text.
+- **Photographed pages are harder than digital ones.** On MDPBench-th the default pipeline scores 91.3 on digital
+  pages but 78.2 on photos (curl, shadow, glare, perspective). `--dewarp` helps: with version 1.0 it raised photos
+  from 76.2 to 84.3, at about twice the weights and extra time per page. Very dark, folded or blurred photos still
+  lose text.
 - **Handwriting is weak.** The recognizer was trained for printed Thai and English; handwritten notes and
   filled-in forms come out with many errors.
 - **No formula or picture understanding.** Math is read as plain text lines (no LaTeX). Figures and charts
