@@ -2,6 +2,8 @@
 
 [← back to README](README.md)
 
+> Measured with AksonOCR-Lite 1.0. For 1.0 vs 1.1, see [What's new in 1.1](README.md#whats-new-in-11).
+
 All numbers on this page: AksonOCR-Lite against 12 other Thai OCR systems (Typhoon OCR V2/1.5, OpenThai2.0,
 Nemotron 3.5 Parse, dots.mocr, Chandra OCR 2, Surya OCR 2.5, Indra OCR, Gemini 4 Hydrogen, Claude Haiku 5.5), each
 run as its authors recommend and scored by the same official scorers. How every system was run, and every column:

@@ -31,7 +31,7 @@ Markdown, plain text or JSON with layout blocks, reading order, text-line boxes 
 > **[Try it in your browser →](https://aksonocr.com/lite-demo)** Upload a page image or PDF (up to 7 MB) and see the
 > Markdown, layout and tables. No install.
 
-> **81M params, runs on CPU:** ~3× faster per page than 2B-param OCR VLMs on a GPU, and more accurate than VLMs
+> **83M params, runs on CPU:** ~3× faster per page than 2B-param OCR VLMs on a GPU, and more accurate than VLMs
 > on average across MDPBench, ThaiOCRBench and SEA-DocBench ([benchmarks](BENCHMARKS.md)).
 
 ```bash
@@ -44,7 +44,7 @@ aksonocr invoice.pdf > invoice.md
 - **Thai first:** the text recognizer is trained for Thai (with English), predicting whole grapheme clusters
   so stacked vowels and tone marks come out in the right order.
 - **Document structure:** 25 layout classes (titles, paragraphs, tables, figures, headers/footers, ...) and
-  reading order from PP-DocLayoutV3; tables become HTML with row/column spans.
+  reading order from PP-DocLayoutV4; tables become HTML with row/column spans.
 - **Photos too:** page-orientation correction, upside-down line detection, and optional page dewarping.
 - **Light:** about 330 MB of weights by default (≈620 MB with dewarping), fetched from the Hugging Face Hub on first run.
 
@@ -55,10 +55,27 @@ aksonocr invoice.pdf > invoice.md
 </p>
 <p align="center"><sub>Layout blocks in reading order, table cells (TATR grid), then detected text lines. Made with <code>tools/visualize_gif.py</code>.</sub></p>
 
+## What's new in 1.1
+
+- **Layout model:** PP-DocLayoutV4 replaces PP-DocLayoutV3 (about 12% less layout time on CPU).
+- **Reading order:** text the layout model leaves uncovered is now read where it stands on the page, as its own
+  block, instead of being added to the nearest block.
+
+| Benchmark | 1.0 | 1.1 |
+|---|---:|---:|
+| MDPBench-th, overall ↑ (digital / photo) | 79.5 (89.5 / 76.2) | **81.5** (91.3 / 78.2) |
+| [OpenThaiOCR-Bench v1](https://huggingface.co/datasets/iapp/OpenThaiOCR-Bench-v1), character error rate ↓ | 0.169 | **0.161** |
+| ThaiOCRBench Document parsing, STEDS ↑ | 0.640 | 0.640 |
+
+Default settings, no dewarp. See the [changelog](CHANGELOG.md).
+
 ## Benchmarks
 
-**MDPBench-th 85.6** with `--dewarp` (79.5 default) · **ThaiOCRBench DP 0.640** · **SEA-DocBench-th text NED 0.058**
-· **1.5 s per page on CPU only**.
+<sub>Everything marked 1.0, the charts here and the full benchmark were measured with version 1.0; `--dewarp`,
+SEA-DocBench and speed have not been re-measured with 1.1 yet.</sub>
+
+**MDPBench-th 81.5** default (1.1), **85.6** with `--dewarp` (1.0) · **ThaiOCRBench DP 0.640** (1.1)
+· **SEA-DocBench-th text NED 0.058** (1.0) · **1.5 s per page on CPU only** (1.0).
 
 <p align="center">
   <img src="assets/charts/accuracy_light.png" alt="Accuracy of AksonOCR-Lite vs 12 other Thai OCR systems: average of MDPBench-th, ThaiOCRBench Document parsing and SEA-DocBench-th" width="100%">
@@ -135,7 +152,7 @@ single pages; the GPU pays off mostly with dewarping and large batches.
 ### Offline / custom weights
 
 Set `AKSONOCR_WEIGHTS=/path/to/dir` to load models from a local folder instead of the Hub. It must contain
-`layout.onnx det.onnx doc_ori.onnx textline_ori.onnx rec.onnx rec_charset.json tatr.onnx`, plus
+`layout_v4.onnx det.onnx doc_ori.onnx textline_ori.onnx rec.onnx rec_charset.json tatr.onnx`, plus
 `dewarp_mask.onnx dewarp_grid.onnx` for `--dewarp`.
 
 ## How it works
@@ -143,12 +160,12 @@ Set `AKSONOCR_WEIGHTS=/path/to/dir` to load models from a local folder instead o
 ```
 page image ─┬─ (dewarp: MonkeyOCRv2 preprocessor)            optional
             ├─ page orientation: PP-LCNet doc_ori             0/90/180/270
-            ├─ layout + reading order: PP-DocLayoutV3        ┐
+            ├─ layout + reading order: PP-DocLayoutV4        ┐
             ├─ text lines: PP-OCRv6_medium_det (DB)           │ run on the same page
             │    └─ line orientation (PP-LCNet textline_ori)  │
             │    └─ recognition: AksonOCR Thai CTC (+180° re-read, keeps the more confident reading)
             ├─ tables: re-detect text in the crop → TATR v1.1 grid → fill cells with OCR lines → HTML
-            └─ merge: each line → the layout block holding its centre (nearest block as fallback),
+            └─ merge: each line → the layout block holding its centre (uncovered lines become their own block),
                       blocks in reading order → Markdown
 ```
 
@@ -177,9 +194,10 @@ Details worth knowing:
 
 ## Limitations
 
-- **Photographed pages are harder than digital ones.** On MDPBench-th the default pipeline scores 89.5 on digital
-  pages but 76.2 on photos (curl, shadow, glare, perspective). `--dewarp` brings photos to 84.3 at about twice the
-  weights and extra time per page; very dark, folded or blurred photos still lose text.
+- **Photographed pages are harder than digital ones.** On MDPBench-th the default pipeline scores 91.3 on digital
+  pages but 78.2 on photos (curl, shadow, glare, perspective). `--dewarp` helps: with version 1.0 it raised photos
+  from 76.2 to 84.3, at about twice the weights and extra time per page. Very dark, folded or blurred photos still
+  lose text.
 - **Handwriting is weak.** The recognizer was trained for printed Thai and English; handwritten notes and
   filled-in forms come out with many errors.
 - **No formula or picture understanding.** Math is read as plain text lines (no LaTeX). Figures and charts
@@ -191,7 +209,7 @@ Details worth knowing:
 
 | Stage | Model | License |
 |---|---|---|
-| Layout + reading order | [PP-DocLayoutV3](https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx) | Apache-2.0 |
+| Layout + reading order | [PP-DocLayoutV4](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx) | Apache-2.0 |
 | Text detection | [PP-OCRv6_medium_det](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det_onnx) | Apache-2.0 |
 | Page / line orientation | [PP-LCNet_x1_0_doc_ori](https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx), [textline_ori](https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_textline_ori_onnx) | Apache-2.0 |
 | Text recognition | AksonOCR Thai recognizer (fine-tuned PP-OCRv6_tiny_rec), [model card](MODEL_CARD.md) | Apache-2.0 |
@@ -219,7 +237,7 @@ package): `export_tatr.py`, `export_dewarp.py`.
 
 AksonOCR-Lite stands on open work from many teams:
 
-- [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (PaddlePaddle): PP-DocLayoutV3, PP-OCRv6 detection and
+- [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (PaddlePaddle): PP-DocLayoutV4, PP-OCRv6 detection and
   the tiny recognizer the Thai model was fine-tuned from, PP-LCNet orientation models, and the DB / CTC
   post-processing this code ports.
 - [Table Transformer](https://github.com/microsoft/table-transformer) (Microsoft) for table structure.
@@ -236,7 +254,7 @@ AksonOCR-Lite stands on open work from many teams:
 @software{aksonocr_lite,
   author = {Jaknamon, Teetouch},
   title  = {AksonOCR-Lite: Thai Document OCR with Grapheme-Cluster CTC Recognition},
-  version = {1.0.0},
+  version = {1.1.0},
   year   = {2026},
   url    = {https://github.com/Remtir/AksonOCR-Lite}
 }

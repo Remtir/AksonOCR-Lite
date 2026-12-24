@@ -17,7 +17,7 @@ ort.set_default_logger_severity(3)  # silence per-node fallback warnings from th
 # file name -> (hf repo, file in repo). layout/det/doc_ori/textline_ori are unchanged copies of the official
 # PaddlePaddle ONNX exports (Apache-2.0), mirrored so every file loads from one repo.
 MODEL_FILES = {
-    "layout.onnx": ("Remtir/AksonOCR-Lite", "layout.onnx"),
+    "layout_v4.onnx": ("Remtir/AksonOCR-Lite", "layout_v4.onnx"),  # 1.0 loads layout.onnx (V3): keep both on the Hub
     "det.onnx": ("Remtir/AksonOCR-Lite", "det.onnx"),
     "doc_ori.onnx": ("Remtir/AksonOCR-Lite", "doc_ori.onnx"),
     "textline_ori.onnx": ("Remtir/AksonOCR-Lite", "textline_ori.onnx"),
