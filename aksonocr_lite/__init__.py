@@ -2,7 +2,7 @@
 from .pipeline import Config, Converter
 from .schema import Block, Line, Page
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __all__ = ["load", "Converter", "Config", "Page", "Block", "Line", "__version__"]
 
 

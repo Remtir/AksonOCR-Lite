@@ -12,7 +12,7 @@ import numpy as np
 from . import schema
 from .det import TextDetector, crop_quad
 from .inputs import load_pages
-from .layout import LayoutDetector
+from .layout import LayoutDetector, fill_missing_order
 from .orient import LineOrientation, PageOrientation, rotate
 from .rec import Recognizer
 from .table import TableStructure, grid_to_html
@@ -20,6 +20,9 @@ from .table import TableStructure, grid_to_html
 HEADING_LABELS = {"doc_title", "paragraph_title"}
 TABLE_LABELS = {"table"}
 FIGURE_LABELS = {"image", "chart", "seal"}
+ABSORB_LABELS = {"abstract", "aside_text", "content", "doc_title", "figure_title", "footnote", "paragraph_title",
+                 "reference", "reference_content", "text", "vision_footnote"}  # blocks a touching line may join
+SNAP = 0.5                                                                    # ... within this many line heights
 FORMULA_LABELS = {"display_formula", "inline_formula", "algorithm"}  # read as OCR text (no formula model)
 
 
@@ -40,7 +43,7 @@ class Config:
     det_box_thresh: float = 0.3
     det_unclip_ratio: float = 2.0
     table_det_unclip_ratio: float = 1.2
-    layout_threshold: float = 0.1
+    layout_threshold: float = 0.3
     line_flip: bool = True               # also read every line rotated 180 degrees, keep the more confident one
     rec_budget: int = 3_000_000          # recognizer batch size in pixels
     timings: bool = True
@@ -125,7 +128,11 @@ class Converter:
         if not rest and free:
             rest = [dict(label="text", score=1.0, bbox=[0.0, 0.0, float(w), float(h)], order=0.0)]
             blocks.append(rest[0])
-        assign_lines(lines, free, rest)
+        loose = assign_lines(lines, free, rest, tables)
+        if loose:
+            rest += loose
+            blocks += loose
+            fill_missing_order(blocks)
         for b in rest:
             b["_lines"].sort(key=lambda i: (round(lines[i]["bbox"][1] / 8), lines[i]["bbox"][0]))
         promote_text_rich_figures(rest, lines, w * h)
@@ -221,11 +228,16 @@ def _overlap(a, b):
     return 0.0 if x1 <= x0 or y1 <= y0 else (x1 - x0) * (y1 - y0)
 
 
-def assign_lines(lines, idxs, regions):
-    """Each line goes to the region containing its centre (largest overlap, non-figure, smallest region first);
-    lines no region contains go to the nearest region, so no detected text is dropped."""
+def assign_lines(lines, idxs, regions, blocks=()):
+    """Give every line to a region, so no detected text is dropped.
+
+    A line goes to the region containing its centre (largest overlap, non-figure, smallest region first), or to a
+    text region it touches (gap under half a line). The layout model leaves some text uncovered; those lines become
+    new `text` blocks (returned, `order` None) instead of joining whatever block is nearest, which would read them
+    in the wrong place. `blocks` are the page's other blocks (tables): a new block never spans one."""
     for r in regions:
         r.setdefault("_lines", [])
+    loose = []
     for i in idxs:
         lb = lines[i]["bbox"]
         c = _center(lb)
@@ -233,15 +245,37 @@ def assign_lines(lines, idxs, regions):
         if hits:
             la = max(1.0, _area(lb))
             best = max(hits, key=lambda r: (_overlap(lb, r["bbox"]) / la, r["label"] not in FIGURE_LABELS, -_area(r["bbox"])))
-        elif regions:
-            def dist(r):
-                b = r["bbox"]
-                dx, dy = max(b[0] - c[0], 0.0, c[0] - b[2]), max(b[1] - c[1], 0.0, c[1] - b[3])
-                return (dx * dx + dy * dy) ** 0.5
-            best = min(regions, key=dist)
         else:
-            continue
+            near = [(_gap(lb, r["bbox"]), k) for k, r in enumerate(regions) if r["label"] in ABSORB_LABELS]
+            d, k = min(near, default=(float("inf"), -1))
+            if d > SNAP * (lb[3] - lb[1]):
+                loose.append(i)
+                continue
+            best = regions[k]
         best["_lines"].append(i)
+    return _group_loose(lines, loose, [r["bbox"] for r in (*regions, *blocks)])
+
+
+def _gap(a, b):
+    """Distance between two boxes (0 when they touch or overlap)."""
+    dx, dy = max(b[0] - a[2], 0.0, a[0] - b[2]), max(b[1] - a[3], 0.0, a[1] - b[3])
+    return (dx * dx + dy * dy) ** 0.5
+
+
+def _group_loose(lines, idxs, boxes):
+    """Top-to-bottom runs of uncovered lines: a gap over 1.5 lines, or a layout block in between, starts a new one."""
+    groups = []
+    for i in sorted(idxs, key=lambda i: (lines[i]["bbox"][1], lines[i]["bbox"][0])):
+        b = lines[i]["bbox"]
+        if groups:
+            g = groups[-1]
+            u = [min(g["bbox"][0], b[0]), min(g["bbox"][1], b[1]), max(g["bbox"][2], b[2]), max(g["bbox"][3], b[3])]
+            if b[1] - g["bbox"][3] <= 1.5 * (b[3] - b[1]) and not any(_inside(_center(x), u) or _overlap(x, u) > 0.5 * _area(x) for x in boxes):
+                g["bbox"] = u
+                g["_lines"].append(i)
+                continue
+        groups.append(dict(label="text", score=1.0, bbox=list(b), order=None, _lines=[i]))
+    return groups
 
 
 def promote_text_rich_figures(blocks, lines, page_area):

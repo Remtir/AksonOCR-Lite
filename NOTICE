@@ -11,7 +11,8 @@ It includes or downloads the following third-party components:
    https://github.com/PaddlePaddle/PaddleX
 
 2. Model weights redistributed unmodified in Remtir/AksonOCR-Lite (copies of the official ONNX exports):
-   - layout.onnx       PP-DocLayoutV3             (PaddlePaddle/PP-DocLayoutV3_onnx)             Apache License 2.0
+   - layout_v4.onnx    PP-DocLayoutV4             (PaddlePaddle/PP-DocLayoutV4_onnx)             Apache License 2.0
+   - layout.onnx       PP-DocLayoutV3             (PaddlePaddle/PP-DocLayoutV3_onnx)             Apache License 2.0 (used by 1.0.x)
    - det.onnx          PP-OCRv6_medium_det        (PaddlePaddle/PP-OCRv6_medium_det_onnx)        Apache License 2.0
    - doc_ori.onnx      PP-LCNet_x1_0_doc_ori      (PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx)      Apache License 2.0
    - textline_ori.onnx PP-LCNet_x1_0_textline_ori (PaddlePaddle/PP-LCNet_x1_0_textline_ori_onnx) Apache License 2.0

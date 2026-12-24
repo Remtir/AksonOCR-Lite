@@ -15,7 +15,7 @@ class Line:
 @dataclass
 class Block:
     id: int
-    label: str                   # PP-DocLayoutV3 label (text, paragraph_title, table, image, ...)
+    label: str                   # PP-DocLayoutV4 label (text, paragraph_title, table, image, ...)
     bbox: list[float]
     score: float
     order: float
